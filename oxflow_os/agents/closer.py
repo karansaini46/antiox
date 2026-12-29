@@ -549,6 +549,11 @@ def _run_sender_for_account(
               AND (oe.step_number = 1 OR COALESCE(oe.sender_account, ?) = ?)
             ORDER BY
               oe.step_number DESC,
+              CASE l.source
+                WHEN 'treg_search' THEN 1
+                WHEN 'csv_import' THEN 2
+                ELSE 3
+              END ASC,
               CASE l.smtp_status
                 WHEN 'deliverable' THEN 1
                 WHEN 'catch_all' THEN 2
