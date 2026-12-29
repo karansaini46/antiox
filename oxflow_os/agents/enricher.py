@@ -523,6 +523,23 @@ def run_enricher(*, batch_size: int = 12) -> dict[str, Any]:
                     chosen_email, confidence, smtp_status, smtp_detail = _probe_candidates(
                         guessed[:4], allow_catch_all=False
                     )
+            if not chosen_email and contact_name and len(contact_name.strip().split()) >= 2:
+                try:
+                    from oxflow_os.treg_client import find_work_email
+
+                    treg_email, _tconf, treg_verified = find_work_email(domain=domain, full_name=contact_name, verify=True)
+                    if treg_email and _is_valid_outreach_email(treg_email, domain):
+                        chosen_email = treg_email
+                        confidence = "high"
+                        if treg_verified:
+                            smtp_status = "deliverable"
+                            smtp_detail = "treg.people.email.find verified"
+                        else:
+                            v_treg = verify_email_deliverability(treg_email, allow_catch_all=True)
+                            smtp_status = v_treg.status
+                            smtp_detail = v_treg.detail
+                except Exception:
+                    pass
             if not chosen_email and published_role:
                 chosen_email, confidence, smtp_status, smtp_detail = _probe_candidates(
                     published_role[:4], allow_catch_all=True

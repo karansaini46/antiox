@@ -181,12 +181,41 @@ def _scout_exa(queries: list[str], num_results: int = 10) -> list[dict[str, Any]
                 timeout=30,
                 check=False,
             )
-            if "rate limit" in f"{proc.stdout}\n{proc.stderr}".lower():
-                break
-            if proc.returncode != 0:
-                continue
-            out = proc.stdout
+            if "rate limit" in f"{proc.stdout}\n{proc.stderr}".lower() or proc.returncode != 0:
+                out = ""
+            else:
+                out = proc.stdout
         except Exception:
+            out = ""
+
+        if not out.strip():
+            # Fallback to treg.web.search (:free -> paid) when Exa MCP rate-limits
+            try:
+                from oxflow_os.treg_client import web_search as treg_web_search
+
+                q_label = re.sub(r"-site:\S+", "", q).strip()
+                for item in treg_web_search(q, limit=num_results, contents=True):
+                    page_url = (item.get("url") or "").strip()
+                    domain = _extract_domain(page_url)
+                    if not domain:
+                        continue
+                    title = (item.get("title") or "").strip()
+                    snippet = (item.get("snippet") or item.get("text") or "").strip()
+                    emails = EMAIL_RE.findall(snippet)
+                    valid_email = _pick_snippet_email(emails, domain)
+                    leads.append(
+                        {
+                            "source": "treg_search",
+                            "source_url": page_url,
+                            "company_name": re.split(r"\s*[|·—–:]\s*|\s+-\s+", title)[0].strip()[:90] or domain,
+                            "domain": domain,
+                            "website_url": f"https://{domain}",
+                            "contact_email": valid_email,
+                            "raw_signal": f"Query: {q_label}\n{title}\n{snippet[:1400]}",
+                        }
+                    )
+            except Exception:
+                pass
             continue
 
         # Parse Exa mcporter text blocks: Title: ..., URL: ..., Highlights: ...
