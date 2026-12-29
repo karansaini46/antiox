@@ -105,15 +105,6 @@ SENDER_ACCOUNTS: list[SenderConfig] = [
         max_daily_limit=SETTINGS.max_daily_send_limit,
         min_seconds_between_sends=SETTINGS.min_seconds_between_sends,
     ),
-    SenderConfig(
-        account="outlook_calix-optics",
-        email="oxflowstudio@outlook.com",
-        provider="outlook",
-        warmup_start=3,
-        warmup_increment=2,
-        max_daily_limit=20,
-        min_seconds_between_sends=SETTINGS.min_seconds_between_sends,
-    ),
 ]
 
 # Strictly verified 0xFLOW facts from https://www.oxflow.studio/
