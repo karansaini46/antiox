@@ -59,6 +59,17 @@ EXA_QUERY_POOL = [
     f'"co-founder" "saas" "ai" ("about" OR "team") {_EXA_EXCLUDE}',
     f'"managing partner" "digital" OR "creative" studio "webflow" {_EXA_EXCLUDE}',
     f'"built by" "studio" "webflow" OR "framer" "branding" {_EXA_EXCLUDE}',
+    # 5. Diversified high-margin B2B verticals (legal, healthcare, construction, real estate, manufacturing, media)
+    f'"law firm" OR "immigration law" ("managing partner" OR "founder") "client portal" OR "intake" {_EXA_EXCLUDE}',
+    f'"dental" OR "medspa" "multi-location" ("founder" OR "operations") "patient" {_EXA_EXCLUDE}',
+    f'"commercial real estate" OR "architecture firm" ("managing partner" OR "principal") "projects" {_EXA_EXCLUDE}',
+    f'"custom manufacturing" OR "contract manufacturing" "quote" ("about" OR "leadership") {_EXA_EXCLUDE}',
+    f'"solar" OR "hvac" "commercial" ("founder" OR "operations") "scheduling" OR "dispatch" {_EXA_EXCLUDE}',
+    f'"podcast agency" OR "video production" "b2b" ("founder" OR "contact") {_EXA_EXCLUDE}',
+    f'"pr agency" OR "communications agency" "b2b" ("founder" OR "partner") {_EXA_EXCLUDE}',
+    f'"insurance brokerage" "commercial" ("founder" OR "principal") "claims" OR "quotes" {_EXA_EXCLUDE}',
+    f'"clinical research" OR "biotech" "operations" ("founder" OR "team") {_EXA_EXCLUDE}',
+    f'"ecommerce brand" "wholesale" "erp" OR "inventory" ("founder" OR "team") {_EXA_EXCLUDE}',
 ]
 
 HN_QUERIES = [
