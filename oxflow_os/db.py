@@ -1,14 +1,18 @@
-"""SQLite persistence layer for 0xFLOW Outreach OS."""
+"""Persistence layer for 0xFLOW Outreach OS (SQLite or Postgres via DATABASE_URL)."""
 
 from __future__ import annotations
 
 import json
+import os
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
 from oxflow_os.config import DATA_DIR, DB_PATH
+
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 
 
 def utcnow_iso() -> str:
@@ -118,7 +122,184 @@ CREATE TABLE IF NOT EXISTS kv_state (
 """
 
 
+PG_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS leads (
+    id SERIAL PRIMARY KEY,
+    source TEXT NOT NULL,
+    source_url TEXT,
+    company_name TEXT NOT NULL,
+    domain TEXT NOT NULL UNIQUE,
+    website_url TEXT,
+    contact_name TEXT,
+    contact_role TEXT,
+    contact_email TEXT,
+    email_confidence TEXT DEFAULT 'unknown',
+    mx_valid INTEGER DEFAULT 0,
+    mx_records TEXT,
+    smtp_status TEXT DEFAULT 'unchecked',
+    smtp_detail TEXT,
+    smtp_checked_at TEXT,
+    location TEXT,
+    raw_signal TEXT,
+    enrichment_json TEXT,
+    pain_summary TEXT,
+    playbook TEXT,
+    case_study TEXT,
+    fit_score INTEGER DEFAULT 0,
+    score_rationale TEXT,
+    status TEXT NOT NULL DEFAULT 'discovered',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status);
+CREATE INDEX IF NOT EXISTS idx_leads_score ON leads(fit_score DESC);
+CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(contact_email);
+
+CREATE TABLE IF NOT EXISTS outreach_emails (
+    id SERIAL PRIMARY KEY,
+    lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+    step_number INTEGER NOT NULL,
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    scheduled_for TEXT,
+    sent_at TEXT,
+    gmail_thread_id TEXT,
+    gmail_message_id TEXT,
+    error_message TEXT,
+    sender_account TEXT,
+    sender_email TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(lead_id, step_number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_outreach_status_sched ON outreach_emails(status, scheduled_for);
+
+CREATE TABLE IF NOT EXISTS replies (
+    id SERIAL PRIMARY KEY,
+    lead_id INTEGER REFERENCES leads(id) ON DELETE SET NULL,
+    gmail_message_id TEXT NOT NULL UNIQUE,
+    gmail_thread_id TEXT,
+    from_email TEXT NOT NULL,
+    subject TEXT,
+    snippet TEXT,
+    body_text TEXT,
+    classification TEXT NOT NULL,
+    suggested_reply TEXT,
+    handled INTEGER DEFAULT 0,
+    received_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS suppression_list (
+    id SERIAL PRIMARY KEY,
+    value TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_runs (
+    id SERIAL PRIMARY KEY,
+    agent_name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    items_processed INTEGER DEFAULT 0,
+    summary TEXT,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS kv_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
+_PG_INITIALIZED = False
+
+
+def _translate_sql(sql: str) -> tuple[str, bool]:
+    """Translate SQLite-style SQL to Postgres-compatible SQL."""
+    s = sql.strip()
+    is_insert = bool(re.match(r"^INSERT\b", s, re.IGNORECASE))
+    has_or_ignore = bool(re.match(r"^INSERT\s+OR\s+IGNORE\b", s, re.IGNORECASE))
+    if has_or_ignore:
+        s = re.sub(r"^INSERT\s+OR\s+IGNORE\b", "INSERT", s, count=1, flags=re.IGNORECASE)
+        if "ON CONFLICT" not in s.upper():
+            s = s.rstrip(";") + " ON CONFLICT DO NOTHING"
+    s = s.replace("?", "%s")
+    s = re.sub(r"\bsubstr\(\s*(sent_at|created_at|updated_at)\s*,", r"substr(\1::text,", s, flags=re.IGNORECASE)
+    wants_returning = is_insert and not has_or_ignore and "RETURNING" not in s.upper()
+    if wants_returning and not re.search(r"INTO\s+kv_state\b", s, re.IGNORECASE):
+        s = s.rstrip(";") + " RETURNING id"
+    else:
+        wants_returning = False
+    return s, wants_returning
+
+
+class _PgCursorWrapper:
+    def __init__(self, cur: Any, lastrowid: int | None = None) -> None:
+        self._cur = cur
+        self.lastrowid = lastrowid
+
+    def fetchone(self) -> Any:
+        return self._cur.fetchone()
+
+    def fetchall(self) -> list[Any]:
+        return self._cur.fetchall()
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._cur)
+
+
+class _PgConnWrapper:
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> _PgCursorWrapper:
+        pg_sql, wants_returning = _translate_sql(sql)
+        cur = self._conn.execute(pg_sql, params)
+        lastrowid = None
+        if wants_returning:
+            row = cur.fetchone()
+            if row is not None:
+                lastrowid = row["id"]
+        return _PgCursorWrapper(cur, lastrowid=lastrowid)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        self._conn.close()
+
+
 def init_db() -> None:
+    global _PG_INITIALIZED
+    db_url = os.getenv("DATABASE_URL", "").strip()
+    if db_url:
+        if _PG_INITIALIZED:
+            return
+        import psycopg
+        from psycopg.rows import dict_row
+
+        with psycopg.connect(db_url, row_factory=dict_row) as conn:
+            for stmt in [s.strip() for s in PG_SCHEMA_SQL.split(";") if s.strip()]:
+                conn.execute(stmt)
+            now = utcnow_iso()
+            conn.execute(
+                "INSERT INTO kv_state(key, value, updated_at) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                ("warmup_start_date", today_utc(), now),
+            )
+            conn.commit()
+        _PG_INITIALIZED = True
+        return
+
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
         conn.executescript(SCHEMA_SQL)
@@ -146,8 +327,24 @@ def init_db() -> None:
 
 
 @contextmanager
-def get_conn() -> Iterator[sqlite3.Connection]:
+def get_conn() -> Iterator[Any]:
     init_db()
+    db_url = os.getenv("DATABASE_URL", "").strip()
+    if db_url:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        conn = psycopg.connect(db_url, row_factory=dict_row)
+        try:
+            yield _PgConnWrapper(conn)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return
+
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
     try:
